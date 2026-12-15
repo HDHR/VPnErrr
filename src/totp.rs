@@ -32,7 +32,9 @@ fn sanitize_otpauth_url(raw: &str) -> Result<Zeroizing<String>, String> {
     };
 
     let mut sanitized = Zeroizing::new(String::with_capacity(without_fragment.len()));
-    sanitized.push_str(base);
+    const PREFIX: &str = "otpauth://totp/";
+    sanitized.push_str(PREFIX);
+    sanitized.push_str(&base[PREFIX.len()..]);
     sanitized.push('?');
 
     let mut first = true;
