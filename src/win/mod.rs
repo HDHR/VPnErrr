@@ -9,16 +9,17 @@ pub fn copy_wide_into(dst: &mut [u16], s: &str) -> Result<(), String> {
     if dst.is_empty() {
         return Err("Destination buffer cannot be empty.".to_string());
     }
-    let encoded: Vec<u16> = s.encode_utf16().collect();
-    if encoded.len() + 1 > dst.len() {
+    let needed = s.encode_utf16().count();
+    if needed + 1 > dst.len() {
         return Err(format!(
             "Value exceeds maximum length of {} UTF-16 characters.",
             dst.len() - 1
         ));
     }
     dst.fill(0);
-    dst[..encoded.len()].copy_from_slice(&encoded);
-    dst[encoded.len()] = 0;
+    for (slot, unit) in dst.iter_mut().zip(s.encode_utf16()) {
+        *slot = unit;
+    }
     Ok(())
 }
 

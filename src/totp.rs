@@ -5,12 +5,99 @@ use zeroize::Zeroizing;
 
 pub const MIN_TTL_SECS: u64 = 3;
 
-pub fn normalize_base32(raw: &str) -> String {
-    let stripped: String = raw
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .collect();
-    stripped.trim_end_matches('=').to_ascii_uppercase()
+pub fn normalize_base32(raw: &str) -> Zeroizing<String> {
+    let mut normalized = Zeroizing::new(String::with_capacity(raw.len()));
+    for c in raw.chars() {
+        if !c.is_whitespace() && c != '-' {
+            normalized.push(c);
+        }
+    }
+    while normalized.ends_with('=') {
+        normalized.pop();
+    }
+    normalized.make_ascii_uppercase();
+    normalized
+}
+
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+fn sanitize_otpauth_url(raw: &str) -> Result<Zeroizing<String>, String> {
+    let without_fragment = raw.split('#').next().unwrap_or(raw);
+    let Some((base, query)) = without_fragment.split_once('?') else {
+        return Err("Invalid otpauth://totp/ URI or secret parameter.".to_string());
+    };
+
+    let mut sanitized = Zeroizing::new(String::with_capacity(without_fragment.len()));
+    sanitized.push_str(base);
+    sanitized.push('?');
+
+    let mut first = true;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        if !first {
+            sanitized.push('&');
+        }
+        first = false;
+
+        let Some((key, value)) = pair.split_once('=') else {
+            sanitized.push_str(pair);
+            continue;
+        };
+
+        if key.eq_ignore_ascii_case("period") {
+            let period = value
+                .parse::<u64>()
+                .map_err(|_| "Invalid otpauth://totp/ period parameter.".to_string())?;
+            if period == 0 {
+                return Err("Invalid otpauth://totp/ period: must be greater than 0.".to_string());
+            }
+            sanitized.push_str(key);
+            sanitized.push('=');
+            sanitized.push_str(value);
+        } else if key.eq_ignore_ascii_case("digits") {
+            let digits = value
+                .parse::<u32>()
+                .map_err(|_| "Invalid otpauth://totp/ digits parameter.".to_string())?;
+            if digits == 0 {
+                return Err("Invalid otpauth://totp/ digits: must be greater than 0.".to_string());
+            }
+            sanitized.push_str(key);
+            sanitized.push('=');
+            sanitized.push_str(value);
+        } else if key.eq_ignore_ascii_case("secret") {
+            let mut decoded = Zeroizing::new(String::with_capacity(value.len()));
+            let mut rest = value;
+            while let Some(ch) = rest.chars().next() {
+                if let Some(after) = rest
+                    .strip_prefix("%3D")
+                    .or_else(|| rest.strip_prefix("%3d"))
+                {
+                    rest = after;
+                    continue;
+                }
+                rest = &rest[ch.len_utf8()..];
+                if ch != '=' && ch != '-' && !ch.is_whitespace() {
+                    decoded.push(ch.to_ascii_uppercase());
+                }
+            }
+            if decoded.is_empty() {
+                return Err("Invalid otpauth://totp/ URI or secret parameter.".to_string());
+            }
+            sanitized.push_str(key);
+            sanitized.push('=');
+            sanitized.push_str(&decoded);
+        } else {
+            sanitized.push_str(pair);
+        }
+    }
+
+    Ok(sanitized)
 }
 
 pub fn parse_totp(raw_input: &str) -> Result<Totp, String> {
@@ -19,16 +106,16 @@ pub fn parse_totp(raw_input: &str) -> Result<Totp, String> {
         return Err("TOTP secret cannot be empty.".to_string());
     }
 
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("otpauth://") {
-        if !lower.starts_with("otpauth://totp/") {
+    if starts_with_ignore_ascii_case(trimmed, "otpauth://") {
+        if !starts_with_ignore_ascii_case(trimmed, "otpauth://totp/") {
             return Err("Only otpauth://totp/ URIs are supported.".to_string());
         }
-        return Totp::from_url_unchecked(trimmed)
+        let sanitized = sanitize_otpauth_url(trimmed)?;
+        return Totp::from_url_unchecked(&sanitized)
             .map_err(|_| "Invalid otpauth://totp/ URI or secret parameter.".to_string());
     }
 
-    let normalized = Zeroizing::new(normalize_base32(trimmed));
+    let normalized = normalize_base32(trimmed);
     if normalized.is_empty() {
         return Err("TOTP secret cannot be empty.".to_string());
     }
@@ -87,6 +174,32 @@ mod tests {
         let uri = "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8&period=30&algorithm=SHA256";
         let totp = parse_totp(uri).unwrap();
         assert_eq!(totp.generate(59).to_string().len(), 8);
+    }
+
+    #[test]
+    fn accepts_padded_and_lowercase_secret_in_otpauth_url() {
+        let clean = parse_totp("JBSWY3DPEHPK3PXP").unwrap();
+        let padded_uri = "OTPAUTH://TOTP/Example:alice?secret=jbsw-y3dp-ehpk-3pxp===&issuer=Example";
+        let percent_padded_uri = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP%3D%3D&issuer=Example";
+        let t = 1_700_000_000;
+        assert_eq!(
+            clean.generate(t).to_string(),
+            parse_totp(padded_uri).unwrap().generate(t).to_string()
+        );
+        assert_eq!(
+            clean.generate(t).to_string(),
+            parse_totp(percent_padded_uri).unwrap().generate(t).to_string()
+        );
+    }
+
+    #[test]
+    fn rejects_zero_period_or_digits_in_otpauth_url() {
+        let zero_period = "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=0";
+        let zero_digits = "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=0";
+        let bad_period_err = parse_totp(zero_period).unwrap_err();
+        let bad_digits_err = parse_totp(zero_digits).unwrap_err();
+        assert!(!bad_period_err.contains("GEZDGNBV"));
+        assert!(!bad_digits_err.contains("GEZDGNBV"));
     }
 
     #[test]

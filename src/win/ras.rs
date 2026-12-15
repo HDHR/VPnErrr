@@ -4,7 +4,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::NetworkManagement::Rras::{
-    RasDialW, RasEnumConnectionsW, RasHangUpW, HRASCONN, RASCONNW, RASDIALPARAMSW,
+    RasDialW, RasEnumConnectionsW, RasGetConnectStatusW, RasHangUpW, HRASCONN, RASCONNSTATUSW,
+    RASCONNW, RASDIALPARAMSW,
 };
 use zeroize::Zeroize;
 
@@ -55,6 +56,19 @@ pub fn is_connected(vpn_name: &str) -> Result<bool, String> {
         .any(|(_, name)| matches_entry_name(&name, vpn_name)))
 }
 
+fn wait_for_hangup(handle: HRASCONN) {
+    let deadline = Instant::now() + DISCONNECT_TIMEOUT;
+    while Instant::now() < deadline {
+        let mut conn_status: RASCONNSTATUSW = unsafe { std::mem::zeroed() };
+        conn_status.dwSize = size_of::<RASCONNSTATUSW>() as u32;
+        let ret = unsafe { RasGetConnectStatusW(handle, &mut conn_status) };
+        if ret != 0 {
+            break;
+        }
+        thread::sleep(DISCONNECT_POLL_INTERVAL);
+    }
+}
+
 pub fn connect(vpn_name: &str, username: &str, totp_code: &str) -> Result<(), String> {
     let mut params: RASDIALPARAMSW = unsafe { std::mem::zeroed() };
     params.dwSize = size_of::<RASDIALPARAMSW>() as u32;
@@ -86,6 +100,7 @@ pub fn connect(vpn_name: &str, username: &str, totp_code: &str) -> Result<(), St
             unsafe {
                 RasHangUpW(hrasconn);
             }
+            wait_for_hangup(hrasconn);
         }
         return Err(format_ras_error(status));
     }
