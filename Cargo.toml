@@ -13,6 +13,7 @@ zeroize = "1"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_Rras",
+    "Win32_Networking_WinSock",
     "Win32_Security_Credentials",
 ] }
 
