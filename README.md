@@ -1,4 +1,4 @@
-# VPnErrr
+# <img src="assets/vpn_lock.svg" alt="VPnErrr icon" width="28" height="28" align="absmiddle" /> VPnErrr
 
 A tiny, one-shot Windows app (written in Rust) that toggles a Windows IKEv2 VPN connection where the username is fixed and the password is a TOTP code.
 
@@ -50,3 +50,7 @@ Double-click `vpnerrr.exe`:
 ## Building
 
 Everything builds on GitHub Actions (`windows-latest`). Push to `main` (or trigger `Build Windows Binary` manually) to produce a fresh `vpnerrr-windows-x86_64` artifact, or push a `v*` tag to publish a GitHub Release with `vpnerrr.exe` attached.
+
+## Credits
+
+App icon glyph based on Google Material Symbols Rounded `vpn_lock` (Apache License 2.0).
